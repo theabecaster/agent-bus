@@ -40,8 +40,8 @@ fn main() -> ExitCode {
             ("ui", &raw_args[1..])
         }
         _ => {
-            if raw_args.len() < 2 {
-                // Running `agent-bus` with no arguments opens the UI directly.
+            if raw_args.len() < 2 || raw_args[1].starts_with("-psn_") {
+                // Running `agent-bus` with no args (or launched from macOS AgentBus.app) opens the UI.
                 ("ui-default", &raw_args[1..])
             } else {
                 (raw_args[1].as_str(), &raw_args[2..])

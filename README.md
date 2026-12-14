@@ -43,31 +43,36 @@ Run multiple coding agents across different harnesses at the same time and let t
 
 ---
 
-## Quick Start (2 Minutes)
+## Install
 
-### Prerequisites
-- macOS or Linux
-- Rust toolchain (`cargo` / `rustc` via [rustup.rs](https://rustup.rs))
-- System SQLite 3 (`libsqlite3`, preinstalled on macOS; `libsqlite3-dev` on Debian/Ubuntu)
+### Option 1 — macOS App (Easiest, No Rust Required)
+Download the signed universal macOS build (Apple Silicon & Intel) from [GitHub Releases](https://github.com/theabecaster/agent-bus/releases/latest):
+1. Open **`AgentBus-v0.1.0-macos-universal.dmg`** and drag **AgentBus** into **Applications**.
+2. Open **AgentBus** and click **Install & Start** in the onboarding sheet.
 
-### 1. Clone & Install
+### Option 2 — 1-Line CLI Install (macOS Universal, Signed)
+```bash
+curl -fsSL https://raw.githubusercontent.com/theabecaster/agent-bus/main/scripts/install-release.sh | sh
+```
 
+### Option 3 — Build From Source (macOS & Linux)
+Requires Rust (`cargo` / `rustc` via [rustup.rs](https://rustup.rs)) and system SQLite 3 (`libsqlite3`, preinstalled on macOS; `libsqlite3-dev` on Debian/Ubuntu):
 ```bash
 git clone https://github.com/theabecaster/agent-bus.git
 cd agent-bus
 ./install.sh
 ```
 
-`install.sh` builds the release binary, installs `~/.local/bin/agent-bus` (plus `~/Applications/AgentBus.app` on macOS), and opens the UI straight into **Onboarding**:
+`install.sh` builds the release binary, installs `~/.local/bin/agent-bus` (plus `AgentBus.app` on macOS), and opens the UI straight into **Onboarding**:
 1. Click **Install & Start** inside the UI — it auto-detects **Claude Code**, **Antigravity**, **Codex**, and **OpenCode**, installs their MCP config + skill, and starts the local broker.
 2. Manage the broker (`Start` / `Restart` / `Stop`) or add/remove individual harnesses anytime from the **Services & Setup** sheet.
 
 *(Prefer CLI-only setup without opening a browser? Run `./install.sh --headless` or `agent-bus setup`.)*
 
-### 2. Re-open the UI Anytime
+### Re-open the UI Anytime
 
 ```bash
-agent-bus                       # or open ~/Applications/AgentBus.app on macOS
+agent-bus                       # or open AgentBus from Applications / Spotlight on macOS
 ```
 
 Opens `http://127.0.0.1:4747`. Press `Ctrl+C` or close it anytime — the broker stays running independently.

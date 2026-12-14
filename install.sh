@@ -35,6 +35,8 @@ ln -sf "$BIN_DIR/agent-bus" "$BIN_DIR/agent-bus-ui"
 if [[ "$(uname -s)" == "Darwin" ]]; then
   APP_DIR="$HOME/Applications/AgentBus.app"
   mkdir -p "$APP_DIR/Contents/MacOS"
+  rm -f "$APP_DIR/Contents/MacOS/AgentBus"
+  install -m 0755 "$REPO_DIR/target/release/agent-bus" "$APP_DIR/Contents/MacOS/agent-bus"
   cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -45,11 +47,11 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   <key>CFBundleDisplayName</key>
   <string>AgentBus</string>
   <key>CFBundleIdentifier</key>
-  <string>dev.agentbus.ui</string>
+  <string>dev.agentbus.app</string>
   <key>CFBundleVersion</key>
   <string>0.1.0</string>
   <key>CFBundleExecutable</key>
-  <string>AgentBus</string>
+  <string>agent-bus</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>LSUIElement</key>
@@ -57,17 +59,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
 </dict>
 </plist>
 PLIST
-  cat > "$APP_DIR/Contents/MacOS/AgentBus" <<LAUNCHER
-#!/usr/bin/env bash
-export PATH="$BIN_DIR:\$PATH"
-if lsof -iTCP:4747 -sTCP:LISTEN -t >/dev/null 2>&1; then
-  open "http://127.0.0.1:4747"
-  exit 0
-fi
-exec "$BIN_DIR/agent-bus" ui --open
-LAUNCHER
-  chmod +x "$APP_DIR/Contents/MacOS/AgentBus"
-  echo "==> Installed macOS launcher: $APP_DIR"
+  echo "==> Installed macOS app: $APP_DIR"
 fi
 
 echo "==> Installed CLI & symlinks in $BIN_DIR"

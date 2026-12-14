@@ -34,9 +34,15 @@ pub async fn run_ui(
     open_browser: bool,
 ) -> Result<(), String> {
     let bind_addr = format!("{host}:{port}");
-    let listener = TcpListener::bind(&bind_addr)
-        .await
-        .map_err(|e| format!("bind ui server on {bind_addr}: {e}"))?;
+    let listener = match TcpListener::bind(&bind_addr).await {
+        Ok(l) => l,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && open_browser => {
+            // UI is already running on this port — bring the existing instance up in the browser.
+            open_url(&format!("http://{bind_addr}"));
+            return Ok(());
+        }
+        Err(e) => return Err(format!("bind ui server on {bind_addr}: {e}")),
+    };
     let actual_addr = listener
         .local_addr()
         .map_err(|e| format!("read bound addr: {e}"))?;

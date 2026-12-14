@@ -293,11 +293,16 @@ fn home_dir() -> Result<PathBuf, String> {
 }
 
 fn resolve_claude_bin(home: &Path) -> String {
-    if home.join(".local/bin/claude").exists() {
-        home.join(".local/bin/claude").display().to_string()
-    } else {
-        "claude".to_string()
+    for candidate in [
+        home.join(".local/bin/claude"),
+        PathBuf::from("/opt/homebrew/bin/claude"),
+        PathBuf::from("/usr/local/bin/claude"),
+    ] {
+        if candidate.is_file() {
+            return candidate.display().to_string();
+        }
     }
+    "claude".to_string()
 }
 
 fn resolve_mcp_bin(home: &Path) -> PathBuf {
@@ -320,6 +325,18 @@ fn resolve_mcp_bin(home: &Path) -> PathBuf {
 fn command_exists(name: &str) -> bool {
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
+            if dir.join(name).is_file() {
+                return true;
+            }
+        }
+    }
+    if let Ok(home) = home_dir() {
+        for dir in [
+            home.join(".local/bin"),
+            home.join(".opencode/bin"),
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+        ] {
             if dir.join(name).is_file() {
                 return true;
             }
