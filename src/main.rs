@@ -41,10 +41,11 @@ fn main() -> ExitCode {
         }
         _ => {
             if raw_args.len() < 2 {
-                print_usage();
-                return ExitCode::from(2);
+                // Running `agent-bus` with no arguments opens the UI directly.
+                ("ui-default", &raw_args[1..])
+            } else {
+                (raw_args[1].as_str(), &raw_args[2..])
             }
-            (raw_args[1].as_str(), &raw_args[2..])
         }
     };
 
@@ -79,10 +80,12 @@ async fn dispatch(cmd: &str, args: &[String]) -> Result<ExitCode, String> {
         "broker" => cmd_broker(args).await,
         "mcp" => cmd_mcp(args).await,
         "ui" => cmd_ui(args).await,
+        "ui-default" => cmd_ui(&["--open".to_string()]).await,
         "setup" => cmd_setup(args),
         "register" => cmd_register(args).await,
         "wait" => cmd_wait(args).await,
         "send" => cmd_send(args).await,
+        "read" => cmd_read(args).await,
         "history" => cmd_history(args).await,
         "agents" => cmd_agents(args).await,
         "reserve" => cmd_reserve(args).await,
@@ -419,7 +422,9 @@ async fn cmd_wait(args: &[String]) -> Result<ExitCode, String> {
                 }
                 Some(BrokerEvent::Done) | None => break,
                 Some(BrokerEvent::Error { error }) => return Err(error),
-                Some(BrokerEvent::Subscribed { .. }) | Some(BrokerEvent::StateChanged { .. }) => {}
+                Some(BrokerEvent::Subscribed { .. })
+                | Some(BrokerEvent::StateChanged { .. })
+                | Some(BrokerEvent::ReadReceipt { .. }) => {}
             }
         }
         Ok::<(), String>(())
@@ -518,10 +523,78 @@ async fn cmd_send(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+async fn cmd_read(args: &[String]) -> Result<ExitCode, String> {
+    let mut dir: Option<PathBuf> = None;
+    let mut agent: Option<String> = std::env::var("AGENT_BUS_AGENT")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let mut message_ids: Vec<i64> = Vec::new();
+    let mut up_to_id: Option<i64> = None;
+    let mut channel: Option<String> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dir" => dir = Some(PathBuf::from(next_val(args, &mut i, "--dir")?)),
+            "--agent" | "-a" => agent = Some(next_val(args, &mut i, "--agent")?.to_string()),
+            "--channel" | "-c" => channel = Some(next_val(args, &mut i, "--channel")?.to_string()),
+            "--up-to" => {
+                let raw = next_val(args, &mut i, "--up-to")?;
+                up_to_id = Some(
+                    raw.parse::<i64>()
+                        .map_err(|_| format!("invalid --up-to: {raw}"))?,
+                );
+            }
+            "--ids" => {
+                let raw = next_val(args, &mut i, "--ids")?;
+                for part in raw.split(',') {
+                    let id = part
+                        .trim()
+                        .parse::<i64>()
+                        .map_err(|_| format!("invalid message id: {part}"))?;
+                    message_ids.push(id);
+                }
+            }
+            "-h" | "--help" => {
+                println!(
+                    "Usage: agent-bus read --agent <name> (--up-to <id> | --ids 1,2,3) [--channel <ch>]"
+                );
+                return Ok(ExitCode::SUCCESS);
+            }
+            other => {
+                let id = other
+                    .parse::<i64>()
+                    .map_err(|_| format!("unknown arg for read: {other}"))?;
+                message_ids.push(id);
+            }
+        }
+        i += 1;
+    }
+
+    let agent = agent.ok_or_else(|| "missing --agent <name>".to_string())?;
+    let paths = BusPaths::resolve(dir).map_err(|e| e.to_string())?;
+    let res = rpc(
+        &paths,
+        &BrokerRequest::MarkRead {
+            agent,
+            message_ids,
+            up_to_id,
+            channel,
+        },
+    )
+    .await?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&res).unwrap_or_default()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 async fn cmd_history(args: &[String]) -> Result<ExitCode, String> {
     let mut dir: Option<PathBuf> = None;
     let mut channel: Option<String> = None;
     let mut agent: Option<String> = None;
+    let mut reader_agent: Option<String> = None;
     let mut thread_id: Option<String> = None;
     let mut after_id: Option<i64> = None;
     let mut limit: Option<usize> = None;
@@ -532,6 +605,7 @@ async fn cmd_history(args: &[String]) -> Result<ExitCode, String> {
             "--dir" => dir = Some(PathBuf::from(next_val(args, &mut i, "--dir")?)),
             "--channel" | "-c" => channel = Some(next_val(args, &mut i, "--channel")?.to_string()),
             "--agent" | "-a" => agent = Some(next_val(args, &mut i, "--agent")?.to_string()),
+            "--as" => reader_agent = Some(next_val(args, &mut i, "--as")?.to_string()),
             "--thread" => thread_id = Some(next_val(args, &mut i, "--thread")?.to_string()),
             "--after" => {
                 let raw = next_val(args, &mut i, "--after")?;
@@ -549,7 +623,7 @@ async fn cmd_history(args: &[String]) -> Result<ExitCode, String> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Usage: agent-bus history [--channel <ch>] [--agent <name>] [--thread <id>] [--after <id>] [--limit <n>]"
+                    "Usage: agent-bus history [--channel <ch>] [--agent <name>] [--as <reader>] [--thread <id>] [--after <id>] [--limit <n>]"
                 );
                 return Ok(ExitCode::SUCCESS);
             }
@@ -567,6 +641,7 @@ async fn cmd_history(args: &[String]) -> Result<ExitCode, String> {
             thread_id,
             after_id,
             limit,
+            reader_agent,
         },
     )
     .await?;
@@ -783,6 +858,7 @@ async fn cmd_hook_check(args: &[String]) -> Result<ExitCode, String> {
             thread_id: None,
             after_id: Some(read_cursor(&paths, &agent)),
             limit: Some(50),
+            reader_agent: Some(agent.clone()),
         },
     )
     .await
@@ -870,14 +946,16 @@ fn print_usage() {
         "agent-bus — zero-polling local live bridge for Claude Code, Antigravity & MCP clients
 
 USAGE:
-  agent-bus broker [--dir <path>]
-  agent-bus mcp [--client <name>] [--agent <name>] [--channel | --no-channel] [--dir <path>]
+  agent-bus                       (opens the UI directly)
   agent-bus ui [--port 4747] [--host 127.0.0.1] [--open] [--dir <path>]
   agent-bus setup [--only claude,antigravity,codex,opencode | --all] [--dry-run]
+  agent-bus broker [--dir <path>]
+  agent-bus mcp [--client <name>] [--agent <name>] [--channel | --no-channel] [--dir <path>]
   agent-bus register --name <handle> [--client <name>] [--channel <ch>...] [--workspace <path>]
   agent-bus wait --agent <name> [--after <id>] [--channel <ch>...] [--timeout <secs>] [--format text|json] [--stream]
   agent-bus send --from <agent> [--to <peer>] [--channel <ch>] [--thread <id>] <message>
-  agent-bus history [--channel <ch>] [--agent <name>] [--thread <id>] [--after <id>] [--limit <n>]
+  agent-bus read --agent <name> (--up-to <id> | --ids 1,2,3) [--channel <ch>]
+  agent-bus history [--channel <ch>] [--agent <name>] [--as <reader>] [--thread <id>] [--after <id>] [--limit <n>]
   agent-bus agents [--all]
   agent-bus reserve --agent <name> [--ttl <secs>] [--shared] [--reason <text>] <path>...
   agent-bus release --agent <name> [path...]

@@ -434,6 +434,15 @@ async fn handle_tool_call(
                 .get("limit")
                 .and_then(|v| v.as_u64())
                 .map(|v| v as usize);
+            let mark_read = args
+                .get("mark_read")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let reader_agent = if mark_read {
+                registered_agent.clone()
+            } else {
+                None
+            };
             rpc(
                 &config.paths,
                 &BrokerRequest::ReadHistory {
@@ -442,6 +451,39 @@ async fn handle_tool_call(
                     thread_id,
                     after_id,
                     limit,
+                    reader_agent,
+                },
+            )
+            .await
+        }
+        "mark_read" => {
+            let agent = args
+                .get("agent")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .or_else(|| registered_agent.clone())
+                .ok_or_else(|| {
+                    "no agent specified: call register_agent first or pass 'agent'".to_string()
+                })?;
+            let message_ids: Vec<i64> = args
+                .get("message_ids")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_i64()).collect())
+                .unwrap_or_default();
+            let up_to_id = args.get("up_to_id").and_then(|v| v.as_i64());
+            let channel = args
+                .get("channel")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            rpc(
+                &config.paths,
+                &BrokerRequest::MarkRead {
+                    agent,
+                    message_ids,
+                    up_to_id,
+                    channel,
                 },
             )
             .await
@@ -742,7 +784,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "read_history",
-            "description": "Read persisted messages from SQLite history filtered by channel, agent, thread_id, or after_id.",
+            "description": "Read persisted messages (including read_by receipts) from SQLite history filtered by channel, agent, thread_id, or after_id. Automatically marks returned peer messages as read by this registered agent unless mark_read is false.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -764,7 +806,37 @@ fn tool_definitions() -> Value {
                     },
                     "limit": {
                         "type": "integer",
-                        "description": "Max messages to return (default 50, max 200)."
+                        "description": "Max messages to return (default 50, max 1000)."
+                    },
+                    "mark_read": {
+                        "type": "boolean",
+                        "description": "Automatically record read receipts for returned peer messages (default true)."
+                    }
+                }
+            }
+        },
+        {
+            "name": "mark_read",
+            "description": "Record explicit read receipts for specific message_ids or up_to_id so peers know when their messages were read.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "message_ids": {
+                        "type": "array",
+                        "items": { "type": "integer" },
+                        "description": "Specific message IDs to mark as read."
+                    },
+                    "up_to_id": {
+                        "type": "integer",
+                        "description": "Mark all peer messages up to and including this ID as read."
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Optional channel scope when using up_to_id."
+                    },
+                    "agent": {
+                        "type": "string",
+                        "description": "Reader handle (defaults to registered handle)."
                     }
                 }
             }

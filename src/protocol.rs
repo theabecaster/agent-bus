@@ -250,6 +250,12 @@ pub struct AgentInfo {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReadReceipt {
+    pub agent: String,
+    pub read_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Message {
     pub id: i64,
     pub channel: String,
@@ -264,6 +270,8 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub meta: BTreeMap<String, String>,
     pub created_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_by: Vec<ReadReceipt>,
 }
 
 impl Message {
@@ -429,6 +437,17 @@ pub enum BrokerRequest {
         after_id: Option<i64>,
         #[serde(default)]
         limit: Option<usize>,
+        #[serde(default)]
+        reader_agent: Option<String>,
+    },
+    MarkRead {
+        agent: String,
+        #[serde(default)]
+        message_ids: Vec<i64>,
+        #[serde(default)]
+        up_to_id: Option<i64>,
+        #[serde(default)]
+        channel: Option<String>,
     },
     ReserveFiles {
         agent: String,
@@ -504,6 +523,11 @@ pub enum BrokerEvent {
     },
     Message {
         message: Message,
+    },
+    ReadReceipt {
+        message_ids: Vec<i64>,
+        agent: String,
+        read_at_ms: i64,
     },
     StateChanged {
         reason: String,

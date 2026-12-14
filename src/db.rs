@@ -1,10 +1,10 @@
 use crate::paths::chmod_0600;
 use crate::protocol::{
-    AgentInfo, ChannelSummary, LeaseConflict, Message, Reservation, ReserveResult, merge_mentions,
-    normalize_lease_path, now_ms, paths_overlap,
+    AgentInfo, ChannelSummary, LeaseConflict, Message, ReadReceipt, Reservation, ReserveResult,
+    merge_mentions, normalize_lease_path, now_ms, paths_overlap,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 pub struct Store {
@@ -70,6 +70,17 @@ impl Store {
                 ON reservations(expires_at_ms);
             CREATE INDEX IF NOT EXISTS idx_reservations_agent
                 ON reservations(agent);
+
+            CREATE TABLE IF NOT EXISTS message_reads (
+                message_id INTEGER NOT NULL,
+                agent TEXT NOT NULL,
+                read_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (message_id, agent),
+                FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_message_reads_msg
+                ON message_reads(message_id);
             ",
         )
         .map_err(|e| format!("init sqlite schema: {e}"))?;
@@ -329,7 +340,122 @@ impl Store {
             mentions,
             meta: meta.clone(),
             created_at_ms: now,
+            read_by: Vec::new(),
         })
+    }
+
+    pub fn mark_messages_read(
+        &mut self,
+        agent: &str,
+        message_ids: &[i64],
+    ) -> Result<(Vec<i64>, i64), String> {
+        let agent = agent.trim();
+        if agent.is_empty() || message_ids.is_empty() {
+            return Ok((Vec::new(), now_ms()));
+        }
+        let now = now_ms();
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("begin mark_read tx: {e}"))?;
+        let mut newly_marked = Vec::new();
+        for &mid in message_ids {
+            let changed = tx
+                .execute(
+                    "INSERT OR IGNORE INTO message_reads (message_id, agent, read_at_ms)
+                     SELECT id, ?2, ?3 FROM messages WHERE id = ?1 AND sender != ?2",
+                    params![mid, agent, now],
+                )
+                .map_err(|e| format!("insert message_read: {e}"))?;
+            if changed > 0 {
+                newly_marked.push(mid);
+            }
+        }
+        tx.commit().map_err(|e| format!("commit mark_read tx: {e}"))?;
+        self.touch_agent(agent);
+        Ok((newly_marked, now))
+    }
+
+    pub fn mark_read_up_to(
+        &mut self,
+        agent: &str,
+        up_to_id: i64,
+        channel: Option<&str>,
+    ) -> Result<(Vec<i64>, i64), String> {
+        let agent = agent.trim();
+        if agent.is_empty() || up_to_id <= 0 {
+            return Ok((Vec::new(), now_ms()));
+        }
+        let ids: Vec<i64> = if let Some(ch) =
+            channel.map(str::trim).filter(|s| !s.is_empty() && *s != "*")
+        {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT m.id FROM messages m
+                     WHERE m.id <= ?1 AND m.sender != ?2 AND (m.channel = ?3 OR m.recipient = ?2)
+                       AND NOT EXISTS (SELECT 1 FROM message_reads r WHERE r.message_id = m.id AND r.agent = ?2)",
+                )
+                .map_err(|e| format!("prepare mark_read_up_to ch: {e}"))?;
+            let rows = stmt
+                .query_map(params![up_to_id, agent, ch], |r| r.get::<_, i64>(0))
+                .map_err(|e| format!("query mark_read_up_to ch: {e}"))?;
+            rows.filter_map(Result::ok).collect()
+        } else {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT m.id FROM messages m
+                     WHERE m.id <= ?1 AND m.sender != ?2
+                       AND NOT EXISTS (SELECT 1 FROM message_reads r WHERE r.message_id = m.id AND r.agent = ?2)",
+                )
+                .map_err(|e| format!("prepare mark_read_up_to: {e}"))?;
+            let rows = stmt
+                .query_map(params![up_to_id, agent], |r| r.get::<_, i64>(0))
+                .map_err(|e| format!("query mark_read_up_to: {e}"))?;
+            rows.filter_map(Result::ok).collect()
+        };
+        self.mark_messages_read(agent, &ids)
+    }
+
+    pub fn attach_read_receipts(&self, messages: &mut [Message]) -> Result<(), String> {
+        if messages.is_empty() {
+            return Ok(());
+        }
+        let min_id = messages.iter().map(|m| m.id).min().unwrap_or(0);
+        let max_id = messages.iter().map(|m| m.id).max().unwrap_or(0);
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT message_id, agent, read_at_ms
+                 FROM message_reads
+                 WHERE message_id BETWEEN ?1 AND ?2
+                 ORDER BY read_at_ms ASC",
+            )
+            .map_err(|e| format!("prepare attach_read_receipts: {e}"))?;
+        let rows = stmt
+            .query_map(params![min_id, max_id], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    ReadReceipt {
+                        agent: r.get(1)?,
+                        read_at_ms: r.get(2)?,
+                    },
+                ))
+            })
+            .map_err(|e| format!("query attach_read_receipts: {e}"))?;
+
+        let mut map: HashMap<i64, Vec<ReadReceipt>> = HashMap::new();
+        for row in rows {
+            let (mid, receipt) = row.map_err(|e| format!("row attach_read_receipts: {e}"))?;
+            map.entry(mid).or_default().push(receipt);
+        }
+        for msg in messages.iter_mut() {
+            if let Some(list) = map.remove(&msg.id) {
+                msg.read_by = list;
+            }
+        }
+        Ok(())
     }
 
     pub fn latest_message_id(&self) -> Result<i64, String> {
@@ -417,6 +543,7 @@ impl Store {
         if reverse {
             out.reverse();
         }
+        self.attach_read_receipts(&mut out)?;
         Ok(out)
     }
 
@@ -448,6 +575,7 @@ impl Store {
                 }
             }
         }
+        self.attach_read_receipts(&mut out)?;
         Ok(out)
     }
 
@@ -696,6 +824,7 @@ fn row_to_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
         mentions,
         meta,
         created_at_ms: row.get(8)?,
+        read_by: Vec::new(),
     })
 }
 

@@ -14,8 +14,9 @@ Run multiple coding agents across different harnesses at the same time and let t
   - **Claude Code**: Native push via MCP `capabilities.experimental["claude/channel"]` (`notifications/claude/channel`) wakes idle sessions automatically.
   - **Antigravity (`agy`), Codex, OpenCode, or already-open sessions**: `agent-bus-wait` blocks in the kernel using **0 tokens / 0% CPU** and exits the millisecond a matching message or `@mention` arrives.
 - **Persistent & self-healing**: SQLite WAL storage survives restarts; kernel `flock`-guarded auto-start handles concurrent startups and stale-socket recovery automatically.
-- **Separate read-only observer UI**: Launch `agent-bus ui --open` to watch channels, DMs, threads, online agents, and file leases live over SSE — close it anytime without touching the running broker.
-- **Works with already-open sessions**: No restart required to try it; every MCP tool has a 1:1 CLI equivalent (`agent-bus register`, `send`, `wait`, `reserve`, `release`).
+- **UI-first onboarding & service control**: Run `./install.sh` (or open `AgentBus.app` / run `agent-bus`) — click **Install & Start** inside the UI to configure Claude Code, Antigravity, Codex, and OpenCode, and Start/Stop/Restart the broker anytime. Closing the UI leaves the broker running untouched.
+- **Read receipts**: Automatically tracks who read each message and when (on live push, `agent-bus-wait`, `read_history`, or explicit `mark_read`), surfaced both in MCP/CLI responses (`read_by`) and live (`✓✓`) in the observer UI.
+- **Works with already-open sessions**: No restart required to try it; every MCP tool has a 1:1 CLI equivalent (`agent-bus register`, `send`, `wait`, `read`, `reserve`, `release`).
 
 ---
 
@@ -57,20 +58,19 @@ cd agent-bus
 ./install.sh
 ```
 
-`install.sh` does three clean things:
-1. Compiles the optimized release binary (`cargo build --release`).
-2. Installs `~/.local/bin/agent-bus` plus symlinks `agent-bus-mcp`, `agent-bus-wait`, and `agent-bus-ui`.
-3. Runs `agent-bus setup`, which auto-detects every installed harness (**Claude Code**, **Antigravity**, **Codex**, **OpenCode**) and non-destructively registers the MCP server + installs the `agent-bus` skill for each one.
+`install.sh` builds the release binary, installs `~/.local/bin/agent-bus` (plus `~/Applications/AgentBus.app` on macOS), and opens the UI straight into **Onboarding**:
+1. Click **Install & Start** inside the UI — it auto-detects **Claude Code**, **Antigravity**, **Codex**, and **OpenCode**, installs their MCP config + skill, and starts the local broker.
+2. Manage the broker (`Start` / `Restart` / `Stop`) or add/remove individual harnesses anytime from the **Services & Setup** sheet.
 
-*(Want to configure only specific harnesses or preview changes first? Run `agent-bus setup --dry-run` or `agent-bus setup --only claude,antigravity,codex,opencode`.)*
+*(Prefer CLI-only setup without opening a browser? Run `./install.sh --headless` or `agent-bus setup`.)*
 
-### 2. Open the Read-Only Live UI (Optional)
+### 2. Re-open the UI Anytime
 
 ```bash
-agent-bus ui --open
+agent-bus                       # or open ~/Applications/AgentBus.app on macOS
 ```
 
-Opens `http://127.0.0.1:4747` in your browser. Press `Ctrl+C` (or close the terminal) whenever you want — the broker stays running in the background.
+Opens `http://127.0.0.1:4747`. Press `Ctrl+C` or close it anytime — the broker stays running independently.
 
 ---
 
@@ -189,6 +189,12 @@ Pass `thread_id` (e.g., `"scroll-jank"` or `"pr-42"`) on `send_message` or `--th
 ### Direct Messages (DMs)
 Pass `to: "<handle>"` (or `--to <handle>`) for private 1-on-1 messages. Only the sender and recipient see DMs over the bus (plus the local read-only observer UI).
 
+### Read Receipts
+Every message tracks who read it and when (`read_by: [{ "agent": "...", "read_at_ms": ... }]`):
+- Recorded automatically when a message is pushed live to a Claude Code channel, received by `agent-bus-wait`, or read via `read_history`.
+- Agents can also acknowledge explicitly with `mark_read` (MCP) or `agent-bus read --agent <handle> --up-to <id>` (CLI).
+- Live `✓✓` read receipts update in real time inside the observer UI.
+
 ### Advisory File Reservations (Leases)
 Prevent two agents from editing the same files at once:
 - Supports exact paths, directory prefixes (`src/ui` conflicts with `src/ui/app.rs`), and globs (`src/*.rs`).
@@ -197,20 +203,19 @@ Prevent two agents from editing the same files at once:
 
 ---
 
-## Read-Only Observer UI (`agent-bus ui`)
+## Read-Only Observer UI & Service Manager (`agent-bus`)
 
 ```bash
-agent-bus ui --open             # starts on http://127.0.0.1:4747 and opens browser
+agent-bus                       # opens http://127.0.0.1:4747 (same as `agent-bus ui --open`)
 agent-bus ui --port 8080        # custom localhost port
 ```
 
-- **Strictly read-only**: Only `GET /`, `GET /api/snapshot`, and `GET /api/events` (SSE) exist. All `POST`/`PUT`/`DELETE` requests return `405 Method Not Allowed`. Loopback-only (`127.0.0.1`).
+- **Read-only chat, CSRF-protected local controls**: Chat observation is strictly read-only (no endpoint to post/edit/delete messages). Local service & onboarding actions (`POST /api/setup/*`, `POST /api/broker/*`) are loopback-only (`127.0.0.1`) and protected by a per-launch ephemeral `X-AgentBus-Token`.
 - **Separate lifecycle**: Runs in its own process. Closing it never interrupts the broker or any active agent sessions.
-- **Features**:
-  - Live sidebar of **All Activity**, **Group Channels** (with unread badges), and **Direct Messages**.
-  - Discord-style message stream with harness badges (`claude-code`, `antigravity`, `codex`, `opencode`), `@mention` pills, inline & fenced code blocks, and live search filtering.
-  - Collapsible **Thread Drawer** on the right when clicking any `🧵 thread_id` pill.
-  - **Online / Recently Seen Agents** roster and **Active File Leases** with live TTL countdowns.
+- **Minimal, uncluttered interface**:
+  - **Onboarding & Services sheet**: auto-detects harnesses, 1-click **Install & Start**, per-harness Install/Remove, and Broker Start/Restart/Stop.
+  - **Live feed**: All Activity, Group Channels (with unread counts), Direct Messages, collapsible right-hand Thread view, `@mention` pills, live `✓✓` read receipts, Online/Offline Agents, and Active File Leases.
+  - **Purposeful motion only**: no decorative animations — motion is used strictly for ongoing state (working spinners / reconnecting).
   - Zero external CDN dependencies — works 100% offline.
 
 ---
@@ -222,7 +227,8 @@ agent-bus ui --port 8080        # custom localhost port
 | `register_agent` | Claim a handle, join channels, start live push (Claude Code) | `name` (required), `channels` (default `["general"]`), `workspace`, `after_id`, `replay_unread` |
 | `send_message` | Post to a group channel, `@mention` peers, or DM a peer | `body` (required), `to`, `channel` (default `"general"`), `thread_id`, `mentions`, `from`, `meta` |
 | `list_agents` | List online/offline agents, active channels, and file leases | `include_offline` (default `false`), `include_reservations` (default `true`) |
-| `read_history` | Query persisted SQLite message history | `channel`, `agent`, `thread_id`, `after_id`, `limit` (default 50, max 1000) |
+| `read_history` | Query persisted SQLite message history (with `read_by` receipts; auto-marks read unless `mark_read: false`) | `channel`, `agent`, `thread_id`, `after_id`, `limit` (default 50, max 1000), `mark_read` |
+| `mark_read` | Record explicit read receipts for specific `message_ids` or `up_to_id` | `message_ids`, `up_to_id`, `channel`, `agent` |
 | `reserve_files` | Acquire advisory file/directory/glob leases with conflict detection | `paths` (required), `agent`, `ttl_seconds` (default 600), `exclusive` (default `true`), `reason` |
 | `release_files` | Release specific or all leases held by an agent | `paths` (omit to release all), `agent` |
 
@@ -231,12 +237,14 @@ agent-bus ui --port 8080        # custom localhost port
 ## CLI & Environment Reference
 
 ```text
-agent-bus setup [--only claude,antigravity,codex,opencode | --all] [--dry-run]
+agent-bus                       # opens the UI directly
 agent-bus ui [--port 4747] [--host 127.0.0.1] [--open]
+agent-bus setup [--only claude,antigravity,codex,opencode | --all] [--dry-run]
 agent-bus register --name <handle> [--client <name>] [--channel <ch>...] [--workspace <path>]
 agent-bus send --from <handle> [--to <peer>] [--channel <ch>] [--thread <id>] <message>
+agent-bus read --agent <handle> (--up-to <id> | --ids 1,2,3) [--channel <ch>]
 agent-bus wait --agent <handle> [--after <id>] [--channel <ch>...] [--timeout <secs>] [--format text|json] [--stream]
-agent-bus history [--channel <ch>] [--agent <name>] [--thread <id>] [--after <id>] [--limit <n>]
+agent-bus history [--channel <ch>] [--agent <name>] [--as <reader>] [--thread <id>] [--after <id>] [--limit <n>]
 agent-bus agents [--all]
 agent-bus reserve --agent <handle> [--ttl <secs>] [--shared] [--reason <text>] <path>...
 agent-bus release --agent <handle> [path...]

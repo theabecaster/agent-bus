@@ -643,7 +643,7 @@ fn test_ui_read_only_sse_and_independent_lifecycle() {
         let mut resp = String::new();
         s.read_to_string(&mut resp).unwrap();
         assert!(resp.starts_with("HTTP/1.1 200 OK"));
-        assert!(resp.contains("Read-Only Observer"));
+        assert!(resp.contains("Read-only"));
     }
 
     // 2. POST /api/snapshot is strictly rejected (405 Method Not Allowed — read-only!).
@@ -656,6 +656,21 @@ fn test_ui_read_only_sse_and_independent_lifecycle() {
         assert!(
             resp.starts_with("HTTP/1.1 405"),
             "UI must reject POST, got: {resp}"
+        );
+    }
+
+    // 2b. POST /api/broker/stop without CSRF token is rejected (403 Forbidden!).
+    {
+        let mut s = TcpStream::connect(&addr).unwrap();
+        s.write_all(
+            b"POST /api/broker/stop HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+        )
+        .unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(
+            resp.starts_with("HTTP/1.1 403"),
+            "Control endpoint must require CSRF token, got: {resp}"
         );
     }
 
@@ -723,4 +738,53 @@ fn test_ui_read_only_sse_and_independent_lifecycle() {
         status_out.status.success(),
         "closing UI must NOT stop the broker"
     );
+}
+
+#[test]
+fn test_read_receipts_auto_and_explicit() {
+    let bus = TempBus::new("receipts");
+    let mut lead = McpHarness::spawn(&bus.dir, &[]);
+    let mut agy = McpHarness::spawn(&bus.dir, &["--no-channel"]);
+    lead.initialize();
+    agy.initialize();
+
+    lead.call_tool("register_agent", json!({ "name": "lead" }));
+    agy.call_tool("register_agent", json!({ "name": "agy" }));
+
+    // Lead sends a message; initially unread.
+    let sent = lead.call_tool(
+        "send_message",
+        json!({ "channel": "general", "body": "please confirm receipt" }),
+    );
+    let msg_id = sent["message"]["id"].as_i64().unwrap();
+
+    let h0 = lead.call_tool("read_history", json!({ "mark_read": false }));
+    assert!(
+        h0["messages"][0].get("read_by").is_none(),
+        "message should start unread: {h0}"
+    );
+
+    // When `agy` reads history, receipt is recorded automatically!
+    let h_agy = agy.call_tool("read_history", json!({ "channel": "general" }));
+    let rb = h_agy["messages"][0]["read_by"].as_array().expect("read_by array");
+    assert_eq!(rb.len(), 1);
+    assert_eq!(rb[0]["agent"], "agy");
+    assert!(rb[0]["read_at_ms"].as_i64().unwrap() > 0);
+
+    // Explicit `mark_read` by a third agent (`reviewer`) appends cleanly.
+    let mut reviewer = McpHarness::spawn(&bus.dir, &["--no-channel"]);
+    reviewer.initialize();
+    reviewer.call_tool("register_agent", json!({ "name": "reviewer" }));
+    let mr = reviewer.call_tool("mark_read", json!({ "message_ids": [msg_id] }));
+    assert_eq!(mr["marked_ids"], json!([msg_id]));
+
+    // `lead` checks history and sees BOTH receipts (`agy` and `reviewer`) with timestamps.
+    let h_lead = lead.call_tool("read_history", json!({ "mark_read": false }));
+    let readers: Vec<&str> = h_lead["messages"][0]["read_by"]
+        .as_array()
+        .expect("read_by array")
+        .iter()
+        .filter_map(|r| r["agent"].as_str())
+        .collect();
+    assert_eq!(readers, vec!["agy", "reviewer"]);
 }

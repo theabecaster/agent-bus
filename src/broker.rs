@@ -13,6 +13,11 @@ use tokio::sync::{RwLock, mpsc, watch};
 
 enum SubDelivery {
     Message(Arc<Message>),
+    ReadReceipt {
+        message_ids: Vec<i64>,
+        agent: String,
+        read_at_ms: i64,
+    },
     StateChanged(String),
 }
 
@@ -51,6 +56,22 @@ impl BrokerState {
         for sub in subs.values() {
             if sub.watch_state {
                 let _ = sub.tx.send(SubDelivery::StateChanged(reason.to_string()));
+            }
+        }
+    }
+
+    async fn notify_read_receipt(&self, message_ids: Vec<i64>, agent: &str, read_at_ms: i64) {
+        if message_ids.is_empty() {
+            return;
+        }
+        let subs = self.subscribers.read().await;
+        for sub in subs.values() {
+            if sub.watch_state {
+                let _ = sub.tx.send(SubDelivery::ReadReceipt {
+                    message_ids: message_ids.clone(),
+                    agent: agent.to_string(),
+                    read_at_ms,
+                });
             }
         }
     }
@@ -391,26 +412,80 @@ async fn handle_rpc(state: &Arc<BrokerState>, req: BrokerRequest) -> BrokerRespo
             thread_id,
             after_id,
             limit,
+            reader_agent,
         } => {
-            let store = match state.store.lock() {
-                Ok(g) => g,
-                Err(_) => return BrokerResponse::err("store mutex poisoned"),
+            let (messages, latest_message_id, marked_info) = {
+                let mut store = match state.store.lock() {
+                    Ok(g) => g,
+                    Err(_) => return BrokerResponse::err("store mutex poisoned"),
+                };
+                let mut messages = match store.read_history(
+                    channel.as_deref(),
+                    agent.as_deref(),
+                    thread_id.as_deref(),
+                    after_id,
+                    limit.unwrap_or(50),
+                ) {
+                    Ok(m) => m,
+                    Err(e) => return BrokerResponse::err(e),
+                };
+                let mut marked_info: Option<(Vec<i64>, String, i64)> = None;
+                if let Some(reader) = reader_agent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    let ids: Vec<i64> = messages
+                        .iter()
+                        .filter(|m| m.sender != reader)
+                        .map(|m| m.id)
+                        .collect();
+                    if let Ok((marked, ts)) = store.mark_messages_read(reader, &ids) {
+                        if !marked.is_empty() {
+                            let _ = store.attach_read_receipts(&mut messages);
+                            marked_info = Some((marked, reader.to_string(), ts));
+                        }
+                    }
+                }
+                let latest_message_id = store.latest_message_id().unwrap_or(0);
+                (messages, latest_message_id, marked_info)
             };
-            let messages = match store.read_history(
-                channel.as_deref(),
-                agent.as_deref(),
-                thread_id.as_deref(),
-                after_id,
-                limit.unwrap_or(50),
-            ) {
-                Ok(m) => m,
-                Err(e) => return BrokerResponse::err(e),
-            };
-            let latest_message_id = store.latest_message_id().unwrap_or(0);
+            if let Some((ids, reader, ts)) = marked_info {
+                state.notify_read_receipt(ids, &reader, ts).await;
+            }
             BrokerResponse::ok(serde_json::json!({
                 "messages": messages,
                 "latest_message_id": latest_message_id,
             }))
+        }
+        BrokerRequest::MarkRead {
+            agent,
+            message_ids,
+            up_to_id,
+            channel,
+        } => {
+            let res = {
+                let mut store = match state.store.lock() {
+                    Ok(g) => g,
+                    Err(_) => return BrokerResponse::err("store mutex poisoned"),
+                };
+                if !message_ids.is_empty() {
+                    store.mark_messages_read(&agent, &message_ids)
+                } else if let Some(up_to) = up_to_id {
+                    store.mark_read_up_to(&agent, up_to, channel.as_deref())
+                } else {
+                    Ok((Vec::new(), crate::protocol::now_ms()))
+                }
+            };
+            match res {
+                Ok((marked_ids, read_at_ms)) => {
+                    state
+                        .notify_read_receipt(marked_ids.clone(), &agent, read_at_ms)
+                        .await;
+                    BrokerResponse::ok(serde_json::json!({
+                        "agent": agent,
+                        "marked_ids": marked_ids,
+                        "read_at_ms": read_at_ms,
+                    }))
+                }
+                Err(e) => BrokerResponse::err(e),
+            }
         }
         BrokerRequest::ReserveFiles {
             agent,
@@ -567,9 +642,13 @@ async fn handle_subscribe(
     }
 
     let mut max_sent_id = effective_after;
+    let mut delivered_backlog_ids: Vec<i64> = Vec::new();
     for msg in backlog {
         if msg.id > max_sent_id {
             max_sent_id = msg.id;
+            if !agent.trim().is_empty() && msg.sender != agent {
+                delivered_backlog_ids.push(msg.id);
+            }
             if write_json_line(&mut write_half, &BrokerEvent::Message { message: msg })
                 .await
                 .is_err()
@@ -577,6 +656,17 @@ async fn handle_subscribe(
                 cleanup_subscriber(&state, sub_id, &agent, track_presence).await;
                 return;
             }
+        }
+    }
+
+    if !delivered_backlog_ids.is_empty() {
+        let marked = state
+            .store
+            .lock()
+            .ok()
+            .and_then(|mut s| s.mark_messages_read(&agent, &delivered_backlog_ids).ok());
+        if let Some((ids, ts)) = marked {
+            state.notify_read_receipt(ids, &agent, ts).await;
         }
     }
 
@@ -600,8 +690,27 @@ async fn handle_subscribe(
                         if write_json_line(&mut write_half, &BrokerEvent::Message { message: (*msg).clone() }).await.is_err() {
                             break;
                         }
+                        if !agent.trim().is_empty() && msg.sender != agent {
+                            let marked = state
+                                .store
+                                .lock()
+                                .ok()
+                                .and_then(|mut s| s.mark_messages_read(&agent, &[msg.id]).ok());
+                            if let Some((ids, ts)) = marked {
+                                state.notify_read_receipt(ids, &agent, ts).await;
+                            }
+                        }
                         if one_shot {
                             let _ = write_json_line(&mut write_half, &BrokerEvent::Done).await;
+                            break;
+                        }
+                    }
+                    Some(SubDelivery::ReadReceipt { message_ids, agent: reader, read_at_ms }) => {
+                        if write_json_line(&mut write_half, &BrokerEvent::ReadReceipt {
+                            message_ids,
+                            agent: reader,
+                            read_at_ms,
+                        }).await.is_err() {
                             break;
                         }
                     }
