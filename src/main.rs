@@ -398,12 +398,12 @@ async fn cmd_wait(args: &[String]) -> Result<ExitCode, String> {
     let (mut sub, _effective_after, _latest) = SubscriptionStream::connect(
         &paths,
         agent,
-        Some("waiter".to_string()),
+        None,
         channels,
         after_id,
         !stream_mode,
         include_self,
-        false,
+        true,
         false,
     )
     .await?;

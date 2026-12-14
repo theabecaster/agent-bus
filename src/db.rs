@@ -99,7 +99,7 @@ impl Store {
 
         // On fresh broker boot, reset stale connected_count from any prior broker crash.
         conn.execute(
-            "UPDATE agents SET connected_count = 0, status = 'offline' WHERE connected_count > 0 OR status = 'online'",
+            "UPDATE agents SET connected_count = 0 WHERE connected_count > 0",
             [],
         )
         .map_err(|e| format!("reset agent presence: {e}"))?;
@@ -203,7 +203,7 @@ impl Store {
         }
         let now = now_ms();
         let _ = self.conn.execute(
-            "UPDATE agents SET last_seen_ms = ?2 WHERE name = ?1",
+            "UPDATE agents SET status = 'online', last_seen_ms = ?2 WHERE name = ?1",
             params![name, now],
         );
     }
@@ -221,21 +221,28 @@ impl Store {
     }
 
     pub fn list_agents(&self, include_offline: bool) -> Result<Vec<AgentInfo>, String> {
-        let sql = if include_offline {
-            "SELECT name, client, channels_json, workspace, status, connected_count, last_seen_ms, created_at_ms
-             FROM agents ORDER BY status DESC, last_seen_ms DESC"
-        } else {
-            "SELECT name, client, channels_json, workspace, status, connected_count, last_seen_ms, created_at_ms
-             FROM agents WHERE status = 'online' ORDER BY last_seen_ms DESC"
-        };
-        let mut stmt = self.conn.prepare(sql).map_err(|e| format!("prepare list_agents: {e}"))?;
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT name, client, channels_json, workspace, status, connected_count, last_seen_ms, created_at_ms
+                 FROM agents ORDER BY last_seen_ms DESC",
+            )
+            .map_err(|e| format!("prepare list_agents: {e}"))?;
         let rows = stmt
             .query_map([], row_to_agent)
             .map_err(|e| format!("query list_agents: {e}"))?;
         let mut out = Vec::new();
         for row in rows {
-            out.push(row.map_err(|e| format!("row list_agents: {e}"))?);
+            let ag = row.map_err(|e| format!("row list_agents: {e}"))?;
+            if include_offline || ag.status == "online" {
+                out.push(ag);
+            }
         }
+        out.sort_by(|a, b| {
+            let ao = a.status == "online";
+            let bo = b.status == "online";
+            bo.cmp(&ao).then_with(|| b.last_seen_ms.cmp(&a.last_seen_ms))
+        });
         Ok(out)
     }
 
@@ -793,18 +800,27 @@ fn normalize_channels(channels: Option<&[String]>) -> Vec<String> {
     out
 }
 
+const ONLINE_ACTIVITY_GRACE_MS: i64 = 180_000;
+
 fn row_to_agent(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentInfo> {
     let channels_json: String = row.get(2)?;
     let channels: Vec<String> =
         serde_json::from_str(&channels_json).unwrap_or_else(|_| vec!["general".to_string()]);
+    let connected_count: i64 = row.get(5)?;
+    let last_seen_ms: i64 = row.get(6)?;
+    let is_online = connected_count > 0 || (now_ms() - last_seen_ms) < ONLINE_ACTIVITY_GRACE_MS;
     Ok(AgentInfo {
         name: row.get(0)?,
         client: row.get(1)?,
         channels,
         workspace: row.get(3)?,
-        status: row.get(4)?,
-        connected_count: row.get(5)?,
-        last_seen_ms: row.get(6)?,
+        status: if is_online {
+            "online".to_string()
+        } else {
+            "offline".to_string()
+        },
+        connected_count,
+        last_seen_ms,
         created_at_ms: row.get(7)?,
     })
 }
