@@ -1,0 +1,10 @@
+/target/
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.sock
+*.pid
+*.lock
+*.log
+.DS_Store

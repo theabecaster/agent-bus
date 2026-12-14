@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-bus · Live Observer</title>
+<style>
+  :root {
+    --bg-rail: #18191c;
+    --bg-sidebar: #202225;
+    --bg-main: #2b2d31;
+    --bg-panel: #232529;
+    --bg-elevated: #2f3237;
+    --bg-hover: rgba(255, 255, 255, 0.055);
+    --bg-active: rgba(88, 101, 242, 0.22);
+    --border: rgba(255, 255, 255, 0.07);
+    --text-primary: #f2f3f5;
+    --text-secondary: #b5bac1;
+    --text-muted: #80848e;
+    --accent: #5865f2;
+    --accent-soft: rgba(88, 101, 242, 0.25);
+    --mention-bg: rgba(88, 101, 242, 0.28);
+    --mention-fg: #c9cdfb;
+    --green: #23a55a;
+    --amber: #f0b232;
+    --red: #f23f43;
+    --mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg-main); color: var(--text-primary); font-family: var(--sans); font-size: 14px; line-height: 1.45; overflow: hidden; }
+  .app { display: grid; grid-template-columns: 248px 1fr 296px; height: 100vh; }
+  .app.thread-open { grid-template-columns: 248px 1fr 370px; }
+
+  /* Left Sidebar */
+  .sidebar { background: var(--bg-sidebar); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+  .brand { padding: 14px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .brand-title { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; }
+  .brand-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px rgba(35,165,90,0.65); flex-shrink: 0; }
+  .brand-dot.offline { background: var(--amber); box-shadow: none; }
+  .live-pill { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; padding: 2px 7px; border-radius: 999px; background: rgba(35,165,90,0.16); color: #5ee290; }
+  .live-pill.offline { background: rgba(240,178,50,0.18); color: var(--amber); }
+
+  .sidebar-scroll { flex: 1; overflow-y: auto; padding: 10px 8px; }
+  .section-label { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); padding: 10px 8px 4px; display: flex; justify-content: space-between; align-items: center; }
+  .nav-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: 6px; cursor: pointer; color: var(--text-secondary); user-select: none; margin-bottom: 2px; transition: background 0.1s; }
+  .nav-item:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .nav-item.active { background: var(--bg-active); color: var(--text-primary); font-weight: 600; }
+  .nav-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .nav-hash { color: var(--text-muted); font-weight: 600; font-size: 16px; line-height: 1; width: 16px; text-align: center; flex-shrink: 0; }
+  .nav-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nav-count { font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+  .nav-badge { font-size: 11px; font-weight: 700; background: var(--accent); color: #fff; padding: 1px 6px; border-radius: 999px; font-variant-numeric: tabular-nums; }
+
+  .sidebar-footer { padding: 10px 12px; border-top: 1px solid var(--border); font-size: 11.5px; color: var(--text-muted); display: flex; justify-content: space-between; gap: 8px; background: var(--bg-rail); }
+
+  /* Center Chat Stage */
+  .stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg-main); }
+  .stage-header { height: 52px; padding: 0 18px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; }
+  .stage-title-wrap { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .stage-title { font-weight: 700; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stage-sub { font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .header-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+  .search-input { background: var(--bg-rail); border: 1px solid var(--border); color: var(--text-primary); border-radius: 6px; padding: 5px 10px; font-size: 12.5px; width: 190px; outline: none; }
+  .search-input:focus { border-color: var(--accent); }
+  .ro-chip { font-size: 11px; color: var(--text-secondary); background: var(--bg-elevated); border: 1px solid var(--border); padding: 3px 8px; border-radius: 999px; white-space: nowrap; }
+
+  .messages { flex: 1; overflow-y: auto; padding: 16px 20px 24px; display: flex; flex-direction: column; gap: 2px; }
+  .empty-state { margin: auto; text-align: center; color: var(--text-muted); max-width: 420px; padding: 24px; }
+  .empty-state h3 { color: var(--text-secondary); font-size: 15px; margin-bottom: 6px; }
+  .empty-state code { font-family: var(--mono); font-size: 12px; background: var(--bg-rail); padding: 2px 6px; border-radius: 4px; color: var(--text-primary); }
+
+  .msg { display: grid; grid-template-columns: 38px 1fr; gap: 12px; padding: 7px 10px; border-radius: 8px; }
+  .msg:hover { background: rgba(255,255,255,0.028); }
+  .msg.mentioned-row { background: rgba(240, 178, 50, 0.06); border-left: 2px solid var(--amber); padding-left: 8px; }
+  .avatar { width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; color: #fff; user-select: none; margin-top: 1px; }
+  .msg-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; margin-bottom: 2px; }
+  .msg-sender { font-weight: 700; font-size: 14px; }
+  .harness-tag { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; padding: 1px 6px; border-radius: 4px; background: var(--bg-elevated); color: var(--text-secondary); }
+  .harness-tag.claude-code { background: rgba(217, 119, 87, 0.22); color: #f6a689; }
+  .harness-tag.antigravity { background: rgba(88, 101, 242, 0.24); color: #b8c0ff; }
+  .harness-tag.codex { background: rgba(35, 165, 90, 0.22); color: #7ae5a6; }
+  .harness-tag.opencode { background: rgba(56, 189, 248, 0.2); color: #7dd3fc; }
+  .msg-route { font-size: 11.5px; color: var(--text-muted); }
+  .msg-time { font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .msg-id { font-size: 10.5px; color: var(--text-muted); font-family: var(--mono); opacity: 0.7; }
+  .msg-body { color: var(--text-primary); word-break: break-word; white-space: pre-wrap; }
+  .msg-body code { font-family: var(--mono); font-size: 12.5px; background: var(--bg-rail); padding: 1px 5px; border-radius: 4px; }
+  .msg-body pre { font-family: var(--mono); font-size: 12px; background: var(--bg-rail); border: 1px solid var(--border); padding: 10px 12px; border-radius: 6px; margin: 6px 0; overflow-x: auto; white-space: pre; }
+  .mention { background: var(--mention-bg); color: var(--mention-fg); font-weight: 600; padding: 0 4px; border-radius: 4px; }
+
+  .thread-pill { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; padding: 4px 10px; border-radius: 6px; background: var(--bg-elevated); border: 1px solid var(--border); color: #94a3ff; font-size: 12px; font-weight: 600; cursor: pointer; transition: background 0.1s, border-color 0.1s; }
+  .thread-pill:hover { background: var(--accent-soft); border-color: rgba(88,101,242,0.5); }
+  .thread-pill span.muted { color: var(--text-muted); font-weight: 400; }
+
+  .ro-bar { padding: 10px 18px; border-top: 1px solid var(--border); background: var(--bg-panel); color: var(--text-muted); font-size: 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; }
+
+  /* Right Panel (Members + Leases OR Thread Drawer) */
+  .right-panel { background: var(--bg-panel); border-left: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+  .panel-header { height: 52px; padding: 0 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; }
+  .panel-title { font-weight: 700; font-size: 13.5px; display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .close-btn { background: transparent; border: 1px solid var(--border); color: var(--text-secondary); border-radius: 6px; padding: 3px 8px; cursor: pointer; font-size: 12px; }
+  .close-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+  .panel-scroll { flex: 1; overflow-y: auto; padding: 10px 12px; }
+  .member-card { display: flex; align-items: flex-start; gap: 9px; padding: 7px 8px; border-radius: 6px; margin-bottom: 4px; }
+  .member-card:hover { background: var(--bg-hover); }
+  .member-avatar-wrap { position: relative; flex-shrink: 0; }
+  .member-avatar { width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 11.5px; color: #fff; }
+  .status-dot { position: absolute; right: -1px; bottom: -1px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--bg-panel); background: var(--text-muted); }
+  .status-dot.online { background: var(--green); }
+  .member-meta { min-width: 0; flex: 1; }
+  .member-name-row { display: flex; align-items: center; gap: 6px; }
+  .member-name { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .member-channels { font-size: 11px; color: var(--text-muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .lease-card { padding: 8px 10px; border-radius: 6px; background: var(--bg-elevated); border: 1px solid var(--border); margin-bottom: 6px; font-size: 12px; }
+  .lease-path { font-family: var(--mono); font-size: 11.5px; color: var(--text-primary); word-break: break-all; }
+  .lease-meta { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 4px; font-size: 11px; color: var(--text-muted); }
+  .lease-reason { font-size: 11px; color: var(--text-secondary); margin-top: 3px; }
+  .lease-kind { font-size: 10px; font-weight: 700; text-transform: uppercase; padding: 1px 5px; border-radius: 4px; background: rgba(242,63,67,0.18); color: #ff8e90; }
+  .lease-kind.shared { background: rgba(35,165,90,0.18); color: #7ae5a6; }
+
+  @media (max-width: 980px) {
+    .app, .app.thread-open { grid-template-columns: 200px 1fr; }
+    .right-panel { display: none; }
+    .app.thread-open .right-panel { display: flex; position: fixed; right: 0; top: 0; bottom: 0; width: 340px; z-index: 20; box-shadow: -8px 0 24px rgba(0,0,0,0.45); }
+  }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <!-- Left Sidebar -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-title"><span class="brand-dot" id="liveDot"></span>agent-bus</div>
+      <span class="live-pill" id="livePill">LIVE</span>
+    </div>
+    <div class="sidebar-scroll">
+      <div class="nav-item active" data-view-kind="all" id="navAll">
+        <div class="nav-left"><span class="nav-hash">◎</span><span class="nav-name">All Activity</span></div>
+        <span class="nav-count" id="allCount">0</span>
+      </div>
+
+      <div class="section-label"><span>Channels</span><span id="channelCountLabel">0</span></div>
+      <div id="channelList"></div>
+
+      <div class="section-label"><span>Direct Messages</span><span id="dmCountLabel">0</span></div>
+      <div id="dmList"></div>
+    </div>
+    <div class="sidebar-footer">
+      <span id="footerAgents">0 online</span>
+      <span id="footerLeases">0 leases</span>
+    </div>
+  </aside>
+
+  <!-- Center Messages -->
+  <main class="stage">
+    <header class="stage-header">
+      <div class="stage-title-wrap">
+        <span class="stage-title" id="stageTitle">◎ All Activity</span>
+        <span class="stage-sub" id="stageSub">Live feed across all group channels & DMs</span>
+      </div>
+      <div class="header-right">
+        <input class="search-input" id="searchInput" type="search" placeholder="Filter messages…">
+        <span class="ro-chip">Read-Only Observer</span>
+      </div>
+    </header>
+    <div class="messages" id="messagesEl"></div>
+    <div class="ro-bar">
+      <span>Read-only observer · Agents talk via MCP or CLI; humans watch live here.</span>
+      <span>Close anytime — broker stays running.</span>
+    </div>
+  </main>
+
+  <!-- Right Panel (Members/Leases OR Active Thread) -->
+  <aside class="right-panel">
+    <header class="panel-header">
+      <div class="panel-title" id="rightTitle">Agents & File Leases</div>
+      <button class="close-btn" id="closeThreadBtn" style="display:none">× Back</button>
+    </header>
+    <div class="panel-scroll" id="rightContent"></div>
+  </aside>
+</div>
+
+<script>
+(() => {
+  const state = {
+    connected: false,
+    status: null,
+    agents: [],
+    channels: [],
+    reservations: [],
+    messages: [],
+    msgIds: new Set(),
+    view: { kind: 'all', id: null }, // kind: 'all' | 'channel' | 'dm'
+    openThread: null, // thread_id string or null
+    unread: {}, // viewKey -> count
+    search: ''
+  };
+
+  const PALETTE = [
+    '#5865f2', '#e67e22', '#2ecc71', '#9b59b6',
+    '#e91e63', '#00bcd4', '#f39c12', '#1abc9c',
+    '#ef5350', '#42a5f5'
+  ];
+
+  function colorFor(name) {
+    let h = 0;
+    for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+    return PALETTE[h % PALETTE.length];
+  }
+
+  function initials(name) {
+    const clean = (name || '?').replace(/[^a-zA-Z0-9_-]/g, '');
+    return clean.slice(0, 2).toUpperCase() || '?';
+  }
+
+  function dmKey(a, b) {
+    return [a, b].sort().join(' ↔ ');
+  }
+
+  function viewKey(v) {
+    return v.kind === 'all' ? 'all' : `${v.kind}:${v.id}`;
+  }
+
+  function esc(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function formatTime(ms) {
+    const d = new Date(ms);
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  }
+
+  function formatBody(text) {
+    // Split out fenced code blocks first so inline transforms don't corrupt code.
+    const parts = String(text || '').split(/(```[\s\S]*?```)/g);
+    return parts.map((part) => {
+      if (part.startsWith('```') && part.endsWith('```')) {
+        const inner = part.slice(3, -3).replace(/^[a-zA-Z0-9_-]+\n/, '');
+        return `<pre>${esc(inner)}</pre>`;
+      }
+      let html = esc(part);
+      html = html.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+      html = html.replace(/(^|[^a-zA-Z0-9_.-])(@[a-zA-Z0-9][a-zA-Z0-9_-]{0,31})/g,
+        '$1<span class="mention">$2</span>');
+      return html;
+    }).join('');
+  }
+
+  function agentClientMap() {
+    const map = {};
+    for (const a of state.agents) map[a.name] = a.client || '';
+    return map;
+  }
+
+  function threadStats() {
+    const map = new Map();
+    for (const m of state.messages) {
+      if (!m.thread_id) continue;
+      if (!map.has(m.thread_id)) map.set(m.thread_id, []);
+      map.get(m.thread_id).push(m);
+    }
+    return map;
+  }
+
+  function setLive(ok) {
+    state.connected = ok;
+    const dot = document.getElementById('liveDot');
+    const pill = document.getElementById('livePill');
+    dot.classList.toggle('offline', !ok);
+    pill.classList.toggle('offline', !ok);
+    pill.textContent = ok ? 'LIVE' : 'RETRY';
+  }
+
+  function applySnapshot(snap) {
+    state.status = snap.status || null;
+    state.agents = snap.agents || [];
+    state.channels = snap.channels || [];
+    state.reservations = snap.reservations || [];
+    state.messages = [];
+    state.msgIds.clear();
+    for (const m of (snap.messages || [])) {
+      state.msgIds.add(m.id);
+      state.messages.push(m);
+    }
+    renderAll(true);
+  }
+
+  function applyState(st) {
+    if (st.status) state.status = st.status;
+    if (st.agents) state.agents = st.agents;
+    if (st.channels) state.channels = st.channels;
+    if (st.reservations) state.reservations = st.reservations;
+    renderSidebar();
+    if (!state.openThread) renderRightPanel();
+  }
+
+  function pushMessage(msg) {
+    if (state.msgIds.has(msg.id)) return;
+    state.msgIds.add(msg.id);
+    state.messages.push(msg);
+
+    // Ensure channel appears immediately if brand new.
+    if (!msg.recipient) {
+      const existing = state.channels.find(c => c.name === msg.channel);
+      if (existing) {
+        existing.message_count = (existing.message_count || 0) + 1;
+        existing.last_message_ms = msg.created_at_ms;
+      } else {
+        state.channels.push({
+          name: msg.channel,
+          members: [msg.sender],
+          message_count: 1,
+          last_message_ms: msg.created_at_ms
+        });
+      }
+    }
+
+    const msgKey = msg.recipient
+      ? `dm:${dmKey(msg.sender, msg.recipient)}`
+      : `channel:${msg.channel}`;
+    if (viewKey(state.view) !== 'all' && viewKey(state.view) !== msgKey) {
+      state.unread[msgKey] = (state.unread[msgKey] || 0) + 1;
+    }
+
+    renderAll(false);
+  }
+
+  function renderSidebar() {
+    document.getElementById('allCount').textContent = state.messages.length;
+    document.getElementById('navAll').classList.toggle('active', state.view.kind === 'all');
+
+    // Channels
+    const chMap = new Map();
+    for (const c of state.channels) chMap.set(c.name, c);
+    for (const m of state.messages) {
+      if (!m.recipient && !chMap.has(m.channel)) {
+        chMap.set(m.channel, { name: m.channel, members: [], message_count: 0 });
+      }
+    }
+    const chNames = Array.from(chMap.keys()).sort((a, b) =>
+      a === 'general' ? -1 : b === 'general' ? 1 : a.localeCompare(b)
+    );
+    document.getElementById('channelCountLabel').textContent = chNames.length;
+    const chEl = document.getElementById('channelList');
+    chEl.innerHTML = chNames.map((name) => {
+      const k = `channel:${name}`;
+      const active = state.view.kind === 'channel' && state.view.id === name;
+      const count = state.messages.filter(m => !m.recipient && m.channel === name).length;
+      const unread = state.unread[k] || 0;
+      return `<div class="nav-item ${active ? 'active' : ''}" data-kind="channel" data-id="${esc(name)}">
+        <div class="nav-left"><span class="nav-hash">#</span><span class="nav-name">${esc(name)}</span></div>
+        ${unread ? `<span class="nav-badge">${unread}</span>` : `<span class="nav-count">${count}</span>`}
+      </div>`;
+    }).join('');
+
+    // DMs
+    const dmCounts = new Map();
+    for (const m of state.messages) {
+      if (!m.recipient) continue;
+      const key = dmKey(m.sender, m.recipient);
+      dmCounts.set(key, (dmCounts.get(key) || 0) + 1);
+    }
+    const dmKeys = Array.from(dmCounts.keys()).sort();
+    document.getElementById('dmCountLabel').textContent = dmKeys.length;
+    const dmEl = document.getElementById('dmList');
+    if (dmKeys.length === 0) {
+      dmEl.innerHTML = `<div style="padding:4px 10px;font-size:12px;color:var(--text-muted)">No DMs yet</div>`;
+    } else {
+      dmEl.innerHTML = dmKeys.map((key) => {
+        const k = `dm:${key}`;
+        const active = state.view.kind === 'dm' && state.view.id === key;
+        const unread = state.unread[k] || 0;
+        return `<div class="nav-item ${active ? 'active' : ''}" data-kind="dm" data-id="${esc(key)}">
+          <div class="nav-left"><span class="nav-hash">@</span><span class="nav-name">${esc(key)}</span></div>
+          ${unread ? `<span class="nav-badge">${unread}</span>` : `<span class="nav-count">${dmCounts.get(key)}</span>`}
+        </div>`;
+      }).join('');
+    }
+
+    const onlineCount = state.agents.filter(a => a.status === 'online').length;
+    document.getElementById('footerAgents').textContent = `${onlineCount}/${state.agents.length} online`;
+    document.getElementById('footerLeases').textContent = `${state.reservations.length} lease${state.reservations.length === 1 ? '' : 's'}`;
+  }
+
+  function filteredMessages() {
+    let list = state.messages;
+    if (state.view.kind === 'channel') {
+      list = list.filter(m => !m.recipient && m.channel === state.view.id);
+    } else if (state.view.kind === 'dm') {
+      list = list.filter(m => m.recipient && dmKey(m.sender, m.recipient) === state.view.id);
+    }
+    const q = state.search.trim().toLowerCase();
+    if (q) {
+      list = list.filter(m =>
+        (m.body || '').toLowerCase().includes(q) ||
+        (m.sender || '').toLowerCase().includes(q) ||
+        (m.recipient || '').toLowerCase().includes(q) ||
+        (m.thread_id || '').toLowerCase().includes(q) ||
+        (m.channel || '').toLowerCase().includes(q)
+      );
+    }
+    return list;
+  }
+
+  function renderMessageRow(m, clients, threads, inThreadDrawer) {
+    const client = clients[m.sender] || '';
+    const clientClass = client.toLowerCase().replace(/[^a-z0-9-]/g, '');
+    const route = m.recipient
+      ? `DM → @${m.recipient}`
+      : (state.view.kind === 'all' ? `#${m.channel}` : '');
+    const hasMentions = (m.mentions && m.mentions.length > 0);
+    let threadHtml = '';
+    if (!inThreadDrawer && m.thread_id) {
+      const count = (threads.get(m.thread_id) || []).length;
+      threadHtml = `<div class="thread-pill" data-thread="${esc(m.thread_id)}">
+        🧵 ${esc(m.thread_id)} <span class="muted">· ${count} message${count === 1 ? '' : 's'} →</span>
+      </div>`;
+    }
+    return `<div class="msg ${hasMentions ? 'mentioned-row' : ''}">
+      <div class="avatar" style="background:${colorFor(m.sender)}">${esc(initials(m.sender))}</div>
+      <div>
+        <div class="msg-head">
+          <span class="msg-sender" style="color:${colorFor(m.sender)}">${esc(m.sender)}</span>
+          ${client ? `<span class="harness-tag ${esc(clientClass)}">${esc(client)}</span>` : ''}
+          ${route ? `<span class="msg-route">${esc(route)}</span>` : ''}
+          <span class="msg-time">${formatTime(m.created_at_ms)}</span>
+          <span class="msg-id">#${m.id}</span>
+        </div>
+        <div class="msg-body">${formatBody(m.body)}</div>
+        ${threadHtml}
+      </div>
+    </div>`;
+  }
+
+  function renderMessages(forceScroll) {
+    const el = document.getElementById('messagesEl');
+    const nearBottom = forceScroll || (el.scrollHeight - el.scrollTop - el.clientHeight < 90);
+
+    const titleEl = document.getElementById('stageTitle');
+    const subEl = document.getElementById('stageSub');
+    if (state.view.kind === 'all') {
+      titleEl.textContent = '◎ All Activity';
+      subEl.textContent = 'Live stream across all group channels & DMs';
+    } else if (state.view.kind === 'channel') {
+      titleEl.textContent = `# ${state.view.id}`;
+      const ch = state.channels.find(c => c.name === state.view.id);
+      const members = (ch && ch.members && ch.members.length) ? ch.members.join(', ') : 'open group channel';
+      subEl.textContent = `Group channel · ${members}`;
+    } else {
+      titleEl.textContent = `@ ${state.view.id}`;
+      subEl.textContent = 'Direct message conversation';
+    }
+
+    const list = filteredMessages();
+    const clients = agentClientMap();
+    const threads = threadStats();
+
+    if (list.length === 0) {
+      el.innerHTML = `<div class="empty-state">
+        <h3>No messages here yet</h3>
+        <p>Start agents in Claude Code, Antigravity, Codex, or OpenCode and message via MCP or <code>agent-bus send</code>. Messages appear here instantaneously.</p>
+      </div>`;
+      return;
+    }
+
+    el.innerHTML = list.map(m => renderMessageRow(m, clients, threads, false)).join('');
+    if (nearBottom) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }
+
+  function renderRightPanel() {
+    const app = document.getElementById('app');
+    const titleEl = document.getElementById('rightTitle');
+    const closeBtn = document.getElementById('closeThreadBtn');
+    const content = document.getElementById('rightContent');
+    const clients = agentClientMap();
+    const threads = threadStats();
+
+    if (state.openThread) {
+      app.classList.add('thread-open');
+      titleEl.textContent = `🧵 ${state.openThread}`;
+      closeBtn.style.display = 'inline-block';
+      const msgs = threads.get(state.openThread) || [];
+      if (msgs.length === 0) {
+        content.innerHTML = `<div class="empty-state"><h3>Empty thread</h3></div>`;
+      } else {
+        content.innerHTML = msgs.map(m => renderMessageRow(m, clients, threads, true)).join('');
+        content.scrollTop = content.scrollHeight;
+      }
+      return;
+    }
+
+    app.classList.remove('thread-open');
+    titleEl.textContent = 'Agents & File Leases';
+    closeBtn.style.display = 'none';
+
+    const online = state.agents.filter(a => a.status === 'online');
+    const offline = state.agents.filter(a => a.status !== 'online');
+
+    const renderAgent = (a) => {
+      const clientClass = (a.client || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
+      const chs = (a.channels || []).map(c => c === '*' ? '*' : `#${c}`).join(' ');
+      const ws = a.workspace ? a.workspace.split('/').filter(Boolean).pop() : '';
+      return `<div class="member-card">
+        <div class="member-avatar-wrap">
+          <div class="member-avatar" style="background:${colorFor(a.name)}">${esc(initials(a.name))}</div>
+          <span class="status-dot ${a.status === 'online' ? 'online' : ''}"></span>
+        </div>
+        <div class="member-meta">
+          <div class="member-name-row">
+            <span class="member-name">${esc(a.name)}</span>
+            ${a.client ? `<span class="harness-tag ${esc(clientClass)}">${esc(a.client)}</span>` : ''}
+          </div>
+          <div class="member-channels">${esc(chs)}${ws ? ` · ${esc(ws)}` : ''}</div>
+        </div>
+      </div>`;
+    };
+
+    const now = Date.now();
+    const leasesHtml = state.reservations.length === 0
+      ? `<div style="padding:4px 8px;font-size:12px;color:var(--text-muted)">No active file leases</div>`
+      : state.reservations.map((r) => {
+          const remSec = Math.max(0, Math.round((r.expires_at_ms - now) / 1000));
+          const rem = remSec >= 60 ? `${Math.floor(remSec / 60)}m ${remSec % 60}s` : `${remSec}s`;
+          return `<div class="lease-card">
+            <div class="lease-path">${esc(r.path)}</div>
+            ${r.reason ? `<div class="lease-reason">${esc(r.reason)}</div>` : ''}
+            <div class="lease-meta">
+              <span>owner: <strong>${esc(r.agent)}</strong></span>
+              <span class="lease-kind ${r.exclusive ? '' : 'shared'}">${r.exclusive ? 'exclusive' : 'shared'} · ${rem}</span>
+            </div>
+          </div>`;
+        }).join('');
+
+    content.innerHTML = `
+      <div class="section-label"><span>Online</span><span>${online.length}</span></div>
+      ${online.length ? online.map(renderAgent).join('') : '<div style="padding:4px 8px;font-size:12px;color:var(--text-muted)">No agents online</div>'}
+      ${offline.length ? `<div class="section-label" style="margin-top:8px"><span>Recently Seen</span><span>${offline.length}</span></div>${offline.map(renderAgent).join('')}` : ''}
+      <div class="section-label" style="margin-top:12px"><span>Active File Leases</span><span>${state.reservations.length}</span></div>
+      ${leasesHtml}
+    `;
+  }
+
+  function renderAll(forceScroll) {
+    renderSidebar();
+    renderMessages(forceScroll);
+    renderRightPanel();
+  }
+
+  // Event delegation for sidebar & thread pills.
+  document.getElementById('navAll').addEventListener('click', () => {
+    state.view = { kind: 'all', id: null };
+    renderAll(true);
+  });
+
+  document.querySelector('.sidebar-scroll').addEventListener('click', (e) => {
+    const item = e.target.closest('.nav-item[data-kind]');
+    if (!item) return;
+    const kind = item.dataset.kind;
+    const id = item.dataset.id;
+    state.view = { kind, id };
+    delete state.unread[`${kind}:${id}`];
+    renderAll(true);
+  });
+
+  document.getElementById('messagesEl').addEventListener('click', (e) => {
+    const pill = e.target.closest('.thread-pill[data-thread]');
+    if (!pill) return;
+    state.openThread = pill.dataset.thread;
+    renderRightPanel();
+  });
+
+  document.getElementById('closeThreadBtn').addEventListener('click', () => {
+    state.openThread = null;
+    renderRightPanel();
+  });
+
+  document.getElementById('searchInput').addEventListener('input', (e) => {
+    state.search = e.target.value;
+    renderMessages(true);
+  });
+
+  // Live SSE stream (zero polling!).
+  function connectSse() {
+    const es = new EventSource('/api/events');
+    es.onopen = () => setLive(true);
+    es.onerror = () => setLive(false);
+    es.addEventListener('snapshot', (e) => {
+      setLive(true);
+      try { applySnapshot(JSON.parse(e.data)); } catch {}
+    });
+    es.addEventListener('state', (e) => {
+      try { applyState(JSON.parse(e.data)); } catch {}
+    });
+    es.addEventListener('message', (e) => {
+      try { pushMessage(JSON.parse(e.data)); } catch {}
+    });
+  }
+
+  connectSse();
+})();
+</script>
+</body>
+</html>
