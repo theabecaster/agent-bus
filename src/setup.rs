@@ -129,18 +129,29 @@ pub fn ensure_installed_binaries() -> Result<PathBuf, String> {
     if let Ok(exe_raw) = std::env::current_exe() {
         let exe = fs::canonicalize(&exe_raw).unwrap_or(exe_raw);
         let target_canon = fs::canonicalize(&target_bin).ok();
+        let inside_macos_app = exe.to_string_lossy().contains(".app/Contents/MacOS/");
         if target_canon.as_deref() != Some(exe.as_path()) {
-            // Copy atomically via temp file in the same directory to avoid ETXTBSY.
-            let tmp = bin_dir.join(format!(".agent-bus.tmp.{}", std::process::id()));
-            fs::copy(&exe, &tmp)
-                .map_err(|e| format!("copy binary to {}: {e}", tmp.display()))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755));
+            if inside_macos_app {
+                // Keep macOS Developer ID bundle signature valid by symlinking into the .app bundle
+                // instead of copying the Info.plist-bound Mach-O binary out of Contents/MacOS.
+                if fs::symlink_metadata(&target_bin).is_ok() {
+                    let _ = fs::remove_file(&target_bin);
+                }
+                symlink(&exe, &target_bin)
+                    .map_err(|e| format!("symlink {} -> {}: {e}", target_bin.display(), exe.display()))?;
+            } else {
+                // Copy atomically via temp file in the same directory to avoid ETXTBSY.
+                let tmp = bin_dir.join(format!(".agent-bus.tmp.{}", std::process::id()));
+                fs::copy(&exe, &tmp)
+                    .map_err(|e| format!("copy binary to {}: {e}", tmp.display()))?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755));
+                }
+                fs::rename(&tmp, &target_bin)
+                    .map_err(|e| format!("install {}: {e}", target_bin.display()))?;
             }
-            fs::rename(&tmp, &target_bin)
-                .map_err(|e| format!("install {}: {e}", target_bin.display()))?;
         }
     }
 
